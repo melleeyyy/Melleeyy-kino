@@ -1,0 +1,117 @@
+name: Android CI
+
+# Builds a debug APK and a small, signed release APK on every push.
+# - push to main: both APKs are published in the "latest" pre-release
+# - push of a version tag (v*): both APKs are published in that release
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# The GitHub Release step needs write access.
+permissions:
+  contents: write
+
+env:
+  GRADLE_VERSION: "8.9"
+
+jobs:
+  build:
+    name: Build the app
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up the Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+          validate-wrappers: false
+
+      - name: Restore the release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "::warning::No signing secrets found. The release APK will be built unsigned."
+            exit 0
+          fi
+
+          echo "${KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/release.jks"
+          {
+            echo "KEYSTORE_FILE=${RUNNER_TEMP}/release.jks"
+            echo "KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD}"
+            echo "KEY_ALIAS=${KEY_ALIAS}"
+            echo "KEY_PASSWORD=${KEY_PASSWORD}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Build the debug APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Build the release APK
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Save the debug APKs as a workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Save the release APKs as a workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-release
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Publish the APKs in GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          mkdir -p dist
+          for abi in arm64-v8a armeabi-v7a; do
+            for apk in app/build/outputs/apk/release/app-"${abi}"-release*.apk; do
+              cp "${apk}" "dist/Kino-${abi}.apk"
+            done
+          done
+
+          files=(dist/*.apk)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No release APK was produced." >&2
+            exit 1
+          fi
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF_NAME}"
+            gh release create "${tag}" --title "${tag}" --generate-notes "${files[@]}" \
+              || gh release upload "${tag}" "${files[@]}" --clobber
+          elif [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            gh release view latest > /dev/null 2>&1 \
+              || gh release create latest --title "Latest build" --prerelease \
+                   --notes "APK built automatically from the newest commit on main."
+            gh release upload latest "${files[@]}" --clobber
+          else
+            echo "Not main and not a version tag: nothing is published."
+          fi
