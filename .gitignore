@@ -1,19 +1,13 @@
-*.class
-*.jar
-*.war
-*.log
-
-# gradle
-.gradle/
-build/
-
-# maven
-target/
-
-# editors
-.idea/
 *.iml
-.settings/
-.classpath
-.project
+.gradle/
+/local.properties
+/.idea/
 .DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.jks
+*.keystore
+keystore.properties
