@@ -4,6 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// The release signing key. CI fills these in from repository secrets; when they are
+// missing the release APK is still built, just unsigned.
+val keystorePath: String? = System.getenv("KEYSTORE_FILE")
+val hasSigningKey: Boolean = keystorePath != null && file(keystorePath).exists()
+
 android {
     namespace = "com.example.mydownloader"
     compileSdk = 35
@@ -16,10 +21,40 @@ android {
         versionName = "1.0"
     }
 
+    signingConfigs {
+        if (hasSigningKey) {
+            create("release") {
+                storeFile = file(keystorePath!!)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
+    // One small APK per CPU architecture instead of a single APK carrying all of them.
+    // Every real phone is arm64-v8a or armeabi-v7a; x86_64 is kept for emulators.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = false
+        }
+    }
+
     buildTypes {
         release {
-            // yt-dlp library uses reflection; obfuscation is kept off
-            isMinifyEnabled = false
+            // Shrinking the code and the resources is what keeps the APK small.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            if (hasSigningKey) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -39,6 +74,18 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+        }
+        resources {
+            excludes += setOf(
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/LICENSE",
+                "META-INF/LICENSE.txt",
+                "META-INF/NOTICE",
+                "META-INF/NOTICE.txt",
+                "META-INF/DEPENDENCIES",
+                "META-INF/*.version",
+            )
         }
     }
 }
